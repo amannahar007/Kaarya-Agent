@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.app.agent.orders_tools import OrdersRouterClient
 from backend.app.config import Settings, get_settings
 from backend.app.schemas import SessionTokenResponse
 from backend.app.security import (
@@ -62,6 +63,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cache=cache,
             local_fallback_store=fallback,
         )
+        orders_client = OrdersRouterClient(
+            webhook_url=cfg.n8n_webhook_url,
+            secret=cfg.n8n_secret,
+            timeout_seconds=max(cfg.n8n_timeout_seconds, 15.0),
+        )
         firebase = FirebaseRTDBClient(
             base_url=cfg.firebase_rtdb_url,
             service_account_path=cfg.firebase_service_account_path,
@@ -71,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = cfg
         app.state.cache = cache
         app.state.n8n = n8n
+        app.state.orders = orders_client
         app.state.firebase = firebase
         app.state.rate_limiter = limiter
         app.state.audit_log = deque(maxlen=50)
@@ -80,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             await n8n.aclose()
+            await orders_client.aclose()
             await firebase.aclose()
 
     app = FastAPI(title="Dukaan Voice API", version="0.2.0", lifespan=lifespan)
@@ -99,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "ok": True,
             "gemini_configured": bool(cfg.gemini_api_key.strip()),
             "gemini_model": cfg.gemini_live_model,
+            "gateway_mode": cfg.resolved_gateway_mode,
             "n8n_configured": bool(cfg.n8n_webhook_url.strip()),
             "local_csv_fallback": bool(cfg.use_local_csv_gateway and not cfg.n8n_webhook_url.strip()),
             "firebase": fb_status,
@@ -145,17 +154,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             low_stock_items: list[dict[str, Any]] = []
             seen_skus: set[str] = set()
-            for probe_item in ("cheeni", "dal", "chai patti", "atta", "chawal", "tel"):
-                res = await app.state.n8n.call_tool(
-                    tool="check_stock",
-                    raw_args={"item": probe_item},
-                    session_id="dashboard-poll",
-                )
-                if res.status == "ok" and res.data and res.data.get("low_stock"):
-                    sku = str(res.data.get("sku") or res.data.get("item") or "")
-                    if sku not in seen_skus:
-                        seen_skus.add(sku)
-                        low_stock_items.append(res.data)
+            if cfg.resolved_gateway_mode == "dukaan":
+                for probe_item in ("cheeni", "dal", "chai patti", "atta", "chawal", "tel"):
+                    res = await app.state.n8n.call_tool(
+                        tool="check_stock",
+                        raw_args={"item": probe_item},
+                        session_id="dashboard-poll",
+                    )
+                    if res.status == "ok" and res.data and res.data.get("low_stock"):
+                        sku = str(res.data.get("sku") or res.data.get("item") or "")
+                        if sku not in seen_skus:
+                            seen_skus.add(sku)
+                            low_stock_items.append(res.data)
 
             snapshot = {"low_stock": low_stock_items, "recent_actions": recent_actions}
             await cache.set("dashboard:snapshot", snapshot)
@@ -219,6 +229,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings=cfg,
             session_id=session_id,
             n8n_client=app.state.n8n,
+            orders_client=app.state.orders,
             firebase=app.state.firebase,
             emit_event=emit_event,
             emit_audio=emit_audio,

@@ -44,6 +44,26 @@ describe("ConfirmationCard", () => {
     fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
     expect(onCancel).toHaveBeenCalledWith("sess1-t3-deadbeef");
   });
+
+  it("renders warehouse order confirmation fields cleanly", () => {
+    const pending: PendingConfirmation = {
+      confirmation_id: "sess2-t1-1234",
+      tool: "create_order",
+      args: {
+        order_ref: "ORD-2001",
+        customer_name: "Sharma Logistics",
+        item: "Cartons",
+        quantity: 25,
+      },
+      summary: "Create order ORD-2001: 25 x Cartons for Sharma Logistics",
+      idempotency_key: "sess2-t1-1234",
+      turn_id: 1,
+    };
+    render(<ConfirmationCard pending={pending} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText("Confirm New Order")).toBeInTheDocument();
+    expect(screen.getByText("ORD-2001")).toBeInTheDocument();
+    expect(screen.getByText("Sharma Logistics")).toBeInTheDocument();
+  });
 });
 
 describe("VoiceOrb", () => {

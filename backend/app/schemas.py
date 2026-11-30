@@ -120,7 +120,7 @@ class N8NToolResponse(BaseModel):
 
 class PendingConfirmation(BaseModel):
     confirmation_id: str
-    tool: Literal["add_credit_entry", "create_reorder"]
+    tool: str
     args: dict[str, Any]
     summary: str
     idempotency_key: str

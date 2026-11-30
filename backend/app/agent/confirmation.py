@@ -43,6 +43,14 @@ def format_confirmation_summary(tool: str, args: dict[str, Any]) -> str:
         return f"{args['customer']}: Rs {args['amount']:g} {direction}{note_part}"
     if tool == "create_reorder":
         return f"Reorder {args['qty']} x {args['item']}"
+    if tool == "create_order":
+        return f"Create order {args.get('order_ref')}: {args.get('quantity')} x {args.get('item')} for {args.get('customer_name')}"
+    if tool == "update_order_status":
+        return f"Update order {args.get('order_ref')} status to {args.get('status')}"
+    if tool == "delete_order":
+        return f"Delete order {args.get('order_ref')}"
+    if tool == "notify_delayed_supplier":
+        return "Email suppliers about delayed orders"
     return f"{tool}: {args}"
 
 
@@ -59,8 +67,9 @@ def is_explicit_yes(utterance: str) -> bool:
 class ConfirmationGate:
     """Tracks pending write proposals and enforces server-side confirmation before execution."""
 
-    def __init__(self, session_id: str) -> None:
+    def __init__(self, session_id: str, write_tools: frozenset[str] = WRITE_TOOLS) -> None:
         self.session_id = session_id
+        self.write_tools = write_tools
         self.turn_id: int = 0
         self.pending: PendingConfirmation | None = None
         self.last_user_affirmative_turn: int | None = None
@@ -122,7 +131,7 @@ class ConfirmationGate:
         Returns:
           (allowed, idempotency_key, pending_confirmation_if_blocked)
         """
-        if tool not in WRITE_TOOLS:
+        if tool not in self.write_tools:
             return True, make_idempotency_key(self.session_id, tool, validated_args, self.turn_id), None
 
         if self.pending is not None:

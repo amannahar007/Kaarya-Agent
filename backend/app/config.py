@@ -27,9 +27,17 @@ class Settings(BaseSettings):
     n8n_webhook_url: str = Field(default="")
     n8n_secret: str = Field(default="")
     n8n_timeout_seconds: float = Field(default=8.0)
-
-    # Optional offline CSV gateway fallback for local dev when N8N_WEBHOOK_URL is empty
+    n8n_gateway_mode: str = Field(default="auto")  # auto | dukaan | orders
     use_local_csv_gateway: bool = Field(default=False)
+
+    @property
+    def resolved_gateway_mode(self) -> str:
+        mode = self.n8n_gateway_mode.strip().lower()
+        if mode in {"dukaan", "orders"}:
+            return mode
+        if "voice-agent-action" in self.n8n_webhook_url.lower():
+            return "orders"
+        return "dukaan"
 
     # Firebase Realtime Database
     firebase_rtdb_url: str = Field(default="https://kaarya-agent-default-rtdb.firebaseio.com")

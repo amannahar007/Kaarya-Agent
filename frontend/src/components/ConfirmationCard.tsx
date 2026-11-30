@@ -9,16 +9,27 @@ interface ConfirmationCardProps {
   onCancel: (confirmationId: string) => void;
 }
 
+const TOOL_TITLES: Record<string, string> = {
+  add_credit_entry: "Confirm Ledger Entry",
+  create_reorder: "Confirm Supplier Reorder",
+  create_order: "Confirm New Order",
+  update_order_status: "Confirm Order Status",
+  delete_order: "Confirm Order Deletion",
+  notify_delayed_supplier: "Confirm Supplier Email",
+};
+
 export function ConfirmationCard({ pending, onConfirm, onCancel }: ConfirmationCardProps) {
   if (!pending) return null;
 
   const isCredit = pending.tool === "add_credit_entry";
+  const isReorder = pending.tool === "create_reorder";
   const customer = String(pending.args.customer ?? "");
   const amount = pending.args.amount !== undefined ? Number(pending.args.amount) : null;
   const entryType = String(pending.args.entry_type ?? "");
   const note = String(pending.args.note ?? "");
   const item = String(pending.args.item ?? "");
   const qty = pending.args.qty !== undefined ? Number(pending.args.qty) : null;
+  const genericEntries = Object.entries(pending.args).filter(([, v]) => v !== undefined && v !== null && v !== "");
 
   return (
     <section
@@ -30,7 +41,7 @@ export function ConfirmationCard({ pending, onConfirm, onCancel }: ConfirmationC
         <div className="flex items-center gap-2 text-amber-400">
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <h2 className="text-sm font-semibold uppercase tracking-wide">
-            Confirm {isCredit ? "Ledger Entry" : "Supplier Reorder"}
+            {TOOL_TITLES[pending.tool] ?? `Confirm ${pending.tool}`}
           </h2>
         </div>
         <span className="font-mono text-[11px] text-[#9CA3AF]">
@@ -62,7 +73,7 @@ export function ConfirmationCard({ pending, onConfirm, onCancel }: ConfirmationC
               <dd className="mt-0.5 text-[#D1D5DB]">{note || "None"}</dd>
             </div>
           </>
-        ) : (
+        ) : isReorder ? (
           <>
             <div>
               <dt className="text-[#9CA3AF]">Item</dt>
@@ -73,6 +84,15 @@ export function ConfirmationCard({ pending, onConfirm, onCancel }: ConfirmationC
               <dd className="mt-0.5 font-mono font-medium text-amber-400">{qty}</dd>
             </div>
           </>
+        ) : genericEntries.length > 0 ? (
+          genericEntries.map(([k, v]) => (
+            <div key={k}>
+              <dt className="text-[#9CA3AF]">{k}</dt>
+              <dd className="mt-0.5 font-mono text-[#F2F4F7]">{String(v)}</dd>
+            </div>
+          ))
+        ) : (
+          <div className="col-span-2 text-[#9CA3AF]">Requires owner confirmation before execution.</div>
         )}
       </dl>
 

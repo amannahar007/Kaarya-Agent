@@ -4,6 +4,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Store } from "lucide-react";
 import { VoiceSessionClient } from "@/lib/audioEngine";
+import { initFirebaseBrowser } from "@/lib/firebaseClient";
 import type { LowStockItem, RecentActionItem } from "@/lib/types";
 import { initialVoiceState, voiceReducer } from "@/lib/voiceState";
 import { ConfirmationCard } from "@/components/ConfirmationCard";
@@ -43,6 +44,7 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    void initFirebaseBrowser();
     void loadDashboard();
     const timer = setInterval(() => {
       void loadDashboard();

@@ -19,7 +19,7 @@ export interface TranscriptEntry {
 
 export interface PendingConfirmation {
   confirmation_id: string;
-  tool: "add_credit_entry" | "create_reorder";
+  tool: string;
   args: Record<string, unknown>;
   summary: string;
   idempotency_key: string;

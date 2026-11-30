@@ -25,7 +25,17 @@ from google import genai
 from google.genai import types
 
 from backend.app.agent.confirmation import ConfirmationGate
-from backend.app.agent.prompt import SYSTEM_INSTRUCTION, build_tool_declarations
+from backend.app.agent.orders_tools import (
+    ORDERS_WRITE_TOOLS,
+    OrdersRouterClient,
+    build_orders_tool_declarations,
+    validate_orders_args,
+)
+from backend.app.agent.prompt import (
+    ORDERS_SYSTEM_INSTRUCTION,
+    SYSTEM_INSTRUCTION,
+    build_tool_declarations,
+)
 from backend.app.config import Settings
 from backend.app.schemas import N8NToolResponse, SessionMetrics, WRITE_TOOLS
 from backend.app.services.cache import TTLReadCache
@@ -47,6 +57,8 @@ class ToolExecutor:
         session_id: str,
         n8n_client: N8NClient,
         gate: ConfirmationGate,
+        orders_client: OrdersRouterClient | None = None,
+        gateway_mode: str = "dukaan",
         firebase: FirebaseRTDBClient | None = None,
         emit_event: EmitEventFn | None = None,
         metrics: SessionMetrics | None = None,
@@ -55,6 +67,8 @@ class ToolExecutor:
     ) -> None:
         self.session_id = session_id
         self.n8n = n8n_client
+        self.orders = orders_client
+        self.gateway_mode = gateway_mode
         self.gate = gate
         self.firebase = firebase
         self.emit_event = emit_event
@@ -75,7 +89,11 @@ class ToolExecutor:
         from pydantic import ValidationError
 
         try:
-            validated_args = validate_tool_args(name, raw_args or {})
+            validated_args = (
+                validate_orders_args(name, raw_args or {})
+                if self.gateway_mode == "orders"
+                else validate_tool_args(name, raw_args or {})
+            )
         except (ValidationError, ValueError) as exc:
             self.metrics.tool_calls_total += 1
             err_payload = {
@@ -102,14 +120,23 @@ class ToolExecutor:
             }
 
         self.metrics.tool_calls_total += 1
-        is_write = name in WRITE_TOOLS
-        resp: N8NToolResponse = await self.n8n.call_tool(
-            tool=name,
-            raw_args=validated_args,
-            session_id=self.session_id,
-            idempotency_key=idem,
-            confirmed=is_write,
-        )
+        write_set = ORDERS_WRITE_TOOLS if self.gateway_mode == "orders" else WRITE_TOOLS
+        is_write = name in write_set
+        if self.gateway_mode == "orders" and self.orders is not None:
+            resp = await self.orders.call_intent(
+                intent=name,
+                raw_entities=validated_args,
+                session_id=self.session_id,
+                confirmed=is_write,
+            )
+        else:
+            resp = await self.n8n.call_tool(
+                tool=name,
+                raw_args=validated_args,
+                session_id=self.session_id,
+                idempotency_key=idem,
+                confirmed=is_write,
+            )
 
         if resp.success:
             self.metrics.tool_calls_succeeded += 1
@@ -172,6 +199,7 @@ class GeminiLiveBridge:
         settings: Settings,
         session_id: str,
         n8n_client: N8NClient,
+        orders_client: OrdersRouterClient | None = None,
         firebase: FirebaseRTDBClient | None,
         emit_event: EmitEventFn,
         emit_audio: EmitAudioFn,
@@ -180,11 +208,15 @@ class GeminiLiveBridge:
     ) -> None:
         self.settings = settings
         self.session_id = session_id
-        self.gate = ConfirmationGate(session_id)
+        self.gateway_mode = settings.resolved_gateway_mode
+        write_set = ORDERS_WRITE_TOOLS if self.gateway_mode == "orders" else WRITE_TOOLS
+        self.gate = ConfirmationGate(session_id, write_tools=write_set)
         self.metrics = SessionMetrics(session_id=session_id)
         self.executor = ToolExecutor(
             session_id=session_id,
             n8n_client=n8n_client,
+            orders_client=orders_client,
+            gateway_mode=self.gateway_mode,
             gate=self.gate,
             firebase=firebase,
             emit_event=emit_event,
@@ -213,6 +245,8 @@ class GeminiLiveBridge:
         resumption = types.SessionResumptionConfig(
             handle=self._resume_handle
         ) if self._resume_handle else types.SessionResumptionConfig()
+        instruction = ORDERS_SYSTEM_INSTRUCTION if self.gateway_mode == "orders" else SYSTEM_INSTRUCTION
+        tools = build_orders_tool_declarations() if self.gateway_mode == "orders" else build_tool_declarations()
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             speech_config=types.SpeechConfig(
@@ -223,9 +257,9 @@ class GeminiLiveBridge:
                 )
             ),
             system_instruction=types.Content(
-                parts=[types.Part.from_text(text=SYSTEM_INSTRUCTION)]
+                parts=[types.Part.from_text(text=instruction)]
             ),
-            tools=build_tool_declarations(),
+            tools=tools,
             input_audio_transcription=types.AudioTranscriptionConfig(),
             output_audio_transcription=types.AudioTranscriptionConfig(),
             session_resumption=resumption,
