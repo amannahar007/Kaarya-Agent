@@ -70,3 +70,9 @@ def test_dashboard_returns_low_stock_and_runtime_audit_log():
         assert {"Sugar", "Toor Dal", "Tea Powder"}.issubset(low_items)
         assert len(data["recent_actions"]) >= 1
         assert data["recent_actions"][0]["idempotency_key"] == "sess1-t1-abc"
+
+        audit_res = client.get("/api/audit?limit=10")
+        assert audit_res.status_code == 200
+        audit_items = audit_res.json()["items"]
+        assert len(audit_items) == 1
+        assert audit_items[0]["tool"] == "check_stock"

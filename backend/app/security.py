@@ -78,3 +78,25 @@ class SlidingWindowRateLimiter:
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         return max(0, self.max_requests - len(bucket))
+
+
+class ByteRateLimiter:
+    """Sliding 1-second byte-rate limiter to protect WebSocket audio ingress under load."""
+
+    def __init__(self, max_bytes_per_second: int = 96_000, window_seconds: float = 1.0) -> None:
+        self.max_bytes = max(1024, max_bytes_per_second)
+        self.window_seconds = window_seconds
+        self._chunks: deque[tuple[float, int]] = deque()
+        self._total = 0
+
+    def allow(self, num_bytes: int, now: float | None = None) -> bool:
+        ts = now if now is not None else time.monotonic()
+        cutoff = ts - self.window_seconds
+        while self._chunks and self._chunks[0][0] <= cutoff:
+            _, old_len = self._chunks.popleft()
+            self._total -= old_len
+        if self._total + num_bytes > self.max_bytes:
+            return False
+        self._chunks.append((ts, num_bytes))
+        self._total += num_bytes
+        return True

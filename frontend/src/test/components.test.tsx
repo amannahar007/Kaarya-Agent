@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConfirmationCard } from "@/components/ConfirmationCard";
+import { DashboardPanels } from "@/components/DashboardPanels";
 import { VoiceOrb } from "@/components/VoiceOrb";
 import type { PendingConfirmation } from "@/lib/types";
 
@@ -73,5 +74,45 @@ describe("VoiceOrb", () => {
     expect(onToggleSession).toHaveBeenCalledTimes(1);
     fireEvent.click(muteBtn);
     expect(onToggleMute).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DashboardPanels", () => {
+  it("renders low stock alerts, replay-safe badge, and refresh button", () => {
+    const onRefresh = vi.fn();
+    render(
+      <DashboardPanels
+        lowStock={[
+          {
+            sku: "SKU001",
+            item: "Sugar",
+            qty: 12,
+            unit: "kg",
+            reorder_level: 20,
+            low_stock: true,
+            supplier: "Agarwal Traders",
+          },
+        ]}
+        recentActions={[
+          {
+            timestamp: "2026-11-30T10:00:00Z",
+            idempotency_key: "sess1-t2-abc",
+            session_id: "sess1",
+            tool: "add_credit_entry",
+            args: { customer: "Sharma ji", amount: 450 },
+            status: "ok",
+            message: "Recorded credit of Rs 450 for Sharma ji.",
+            duplicate: true,
+          },
+        ]}
+        onRefresh={onRefresh}
+      />
+    );
+
+    expect(screen.getByText("Sugar")).toBeInTheDocument();
+    expect(screen.getByText("12 kg")).toBeInTheDocument();
+    expect(screen.getByText("REPLAY SAFE")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Refresh audit log/i }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 });

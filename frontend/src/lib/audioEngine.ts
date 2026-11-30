@@ -6,10 +6,12 @@ export interface VoiceClientConfig {
   dispatch: (action: VoiceAction) => void;
 }
 
+const MAX_WS_RECONNECTS = 3;
+
 /**
  * Manages the full browser microphone capture (AudioWorklet @ 16 kHz PCM16),
- * WebSocket transport with short-lived signed token auth, and jitter-buffered
- * 24 kHz PCM16 playback with instant barge-in queue flushing.
+ * WebSocket transport with short-lived signed token auth and bounded auto-reconnect,
+ * and jitter-buffered 24 kHz PCM16 playback with instant barge-in queue flushing.
  */
 export class VoiceSessionClient {
   private readonly cfg: VoiceClientConfig;
@@ -20,6 +22,8 @@ export class VoiceSessionClient {
   private captureNode: AudioWorkletNode | null = null;
   private playbackNode: AudioWorkletNode | null = null;
   private closing = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(cfg: VoiceClientConfig) {
     this.cfg = cfg;
@@ -27,20 +31,12 @@ export class VoiceSessionClient {
 
   async start(): Promise<void> {
     this.closing = false;
+    this.reconnectAttempt = 0;
+    this.clearReconnectTimer();
     this.cfg.dispatch({ type: "CONNECT_START" });
 
     try {
-      // 1. Mint short-lived signed WebSocket token from backend
-      const tokenRes = await fetch(`${this.cfg.apiBaseUrl}/api/session/token`, {
-        method: "POST",
-      });
-      if (!tokenRes.ok) {
-        const text = await tokenRes.text();
-        throw new Error(`Session token rejected (${tokenRes.status}): ${text}`);
-      }
-      const { token } = (await tokenRes.json()) as { token: string };
-
-      // 2. Request microphone access (mono, echo cancellation + noise suppression)
+      // 1. Request microphone access (mono, echo cancellation + noise suppression)
       this.micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -50,7 +46,7 @@ export class VoiceSessionClient {
         },
       });
 
-      // 3. Initialize capture and playback AudioContexts + AudioWorklets
+      // 2. Initialize capture and playback AudioContexts + AudioWorklets once
       this.captureCtx = new AudioContext();
       await this.captureCtx.audioWorklet.addModule("/worklets/capture-processor.js");
       const source = this.captureCtx.createMediaStreamSource(this.micStream);
@@ -67,57 +63,21 @@ export class VoiceSessionClient {
         }
       };
 
-      // 4. Connect authenticated WebSocket
-      const wsUrl = `${this.cfg.wsBaseUrl}?token=${encodeURIComponent(token)}`;
-      const ws = new WebSocket(wsUrl);
-      ws.binaryType = "arraybuffer";
-      this.ws = ws;
-
       this.captureNode.port.onmessage = (event) => {
         const msg = event.data;
         if (!msg) return;
         if (typeof msg.rms === "number") {
           this.cfg.dispatch({ type: "SET_LEVELS", inputLevel: msg.rms });
         }
-        if (msg.type === "audio" && msg.buffer && ws.readyState === WebSocket.OPEN) {
-          ws.send(msg.buffer);
+        if (msg.type === "audio" && msg.buffer && this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(msg.buffer);
         }
       };
 
       source.connect(this.captureNode);
 
-      ws.onmessage = (event) => {
-        if (typeof event.data === "string") {
-          this.handleServerEvent(event.data);
-          return;
-        }
-        if (event.data instanceof ArrayBuffer && this.playbackNode) {
-          if (this.playbackCtx && this.playbackCtx.state === "suspended") {
-            void this.playbackCtx.resume();
-          }
-          this.playbackNode.port.postMessage(
-            { type: "enqueue", buffer: event.data },
-            [event.data]
-          );
-        }
-      };
-
-      ws.onerror = () => {
-        if (!this.closing) {
-          this.cfg.dispatch({ type: "ERROR", message: "WebSocket connection error." });
-        }
-      };
-
-      ws.onclose = (ev) => {
-        if (!this.closing && ev.code !== 1000) {
-          this.cfg.dispatch({
-            type: "ERROR",
-            message: ev.reason || `Connection closed (${ev.code}).`,
-          });
-        }
-        this.teardownMedia();
-        this.cfg.dispatch({ type: "DISCONNECTED" });
-      };
+      // 3. Open authenticated WebSocket
+      await this.openSocket();
     } catch (err) {
       this.teardownMedia();
       const message = err instanceof Error ? err.message : "Could not start voice session.";
@@ -125,14 +85,94 @@ export class VoiceSessionClient {
     }
   }
 
+  private async openSocket(): Promise<void> {
+    if (this.closing) return;
+
+    const tokenRes = await fetch(`${this.cfg.apiBaseUrl}/api/session/token`, {
+      method: "POST",
+    });
+    if (!tokenRes.ok) {
+      const text = await tokenRes.text();
+      throw new Error(`Session token rejected (${tokenRes.status}): ${text}`);
+    }
+    const { token } = (await tokenRes.json()) as { token: string };
+
+    const wsUrl = `${this.cfg.wsBaseUrl}?token=${encodeURIComponent(token)}`;
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+
+    ws.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        this.handleServerEvent(event.data);
+        return;
+      }
+      if (event.data instanceof ArrayBuffer && this.playbackNode) {
+        if (this.playbackCtx && this.playbackCtx.state === "suspended") {
+          void this.playbackCtx.resume();
+        }
+        this.playbackNode.port.postMessage(
+          { type: "enqueue", buffer: event.data },
+          [event.data]
+        );
+      }
+    };
+
+    ws.onerror = () => {
+      if (!this.closing) {
+        this.cfg.dispatch({ type: "ERROR", message: "WebSocket connection error." });
+      }
+    };
+
+    ws.onclose = (ev) => {
+      this.ws = null;
+      const nonRetryable = ev.code === 1000 || ev.code === 4401 || ev.code === 4500;
+      if (!this.closing && !nonRetryable && this.reconnectAttempt < MAX_WS_RECONNECTS) {
+        this.reconnectAttempt += 1;
+        this.playbackNode?.port.postMessage({ type: "flush" });
+        this.cfg.dispatch({ type: "RECONNECTING", attempt: this.reconnectAttempt });
+        const delayMs = Math.min(1000 * 2 ** (this.reconnectAttempt - 1), 4000);
+        this.reconnectTimer = setTimeout(() => {
+          void this.openSocket().catch((err) => {
+            const msg = err instanceof Error ? err.message : "Reconnect failed.";
+            this.teardownMedia();
+            this.cfg.dispatch({ type: "ERROR", message: msg });
+            this.cfg.dispatch({ type: "DISCONNECTED", preserveError: true });
+          });
+        }, delayMs);
+        return;
+      }
+
+      if (!this.closing && ev.code !== 1000) {
+        this.cfg.dispatch({
+          type: "ERROR",
+          message: ev.reason || `Connection closed (${ev.code}).`,
+        });
+        this.teardownMedia();
+        this.cfg.dispatch({ type: "DISCONNECTED", preserveError: true });
+        return;
+      }
+
+      this.teardownMedia();
+      this.cfg.dispatch({ type: "DISCONNECTED" });
+    };
+  }
+
   private handleServerEvent(raw: string): void {
     try {
       const ev = JSON.parse(raw) as Record<string, unknown>;
       switch (ev.type) {
         case "session_ready":
+          this.reconnectAttempt = 0;
           this.cfg.dispatch({
             type: "SESSION_READY",
             sessionId: String(ev.session_id ?? ""),
+          });
+          break;
+        case "reconnecting":
+          this.cfg.dispatch({
+            type: "RECONNECTING",
+            attempt: Number(ev.attempt ?? 1),
           });
           break;
         case "state":
@@ -219,6 +259,7 @@ export class VoiceSessionClient {
 
   stop(): void {
     this.closing = true;
+    this.clearReconnectTimer();
     if (this.ws) {
       try {
         this.ws.close(1000, "User stopped session");
@@ -229,6 +270,13 @@ export class VoiceSessionClient {
     }
     this.teardownMedia();
     this.cfg.dispatch({ type: "DISCONNECTED" });
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   private teardownMedia(): void {

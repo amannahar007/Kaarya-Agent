@@ -69,7 +69,6 @@ class ToolExecutor:
     async def execute_call(self, name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         """Run validation + confirmation gate + n8n + Firebase audit mirror for a single tool call."""
         await self._emit({"type": "state", "state": "tool-running", "tool": name})
-        self.metrics.tool_calls_total += 1
 
         # Validate args before touching confirmation gate or n8n
         from backend.app.schemas import validate_tool_args
@@ -78,6 +77,7 @@ class ToolExecutor:
         try:
             validated_args = validate_tool_args(name, raw_args or {})
         except (ValidationError, ValueError) as exc:
+            self.metrics.tool_calls_total += 1
             err_payload = {
                 "success": False,
                 "status": "error",
@@ -101,6 +101,7 @@ class ToolExecutor:
                 ),
             }
 
+        self.metrics.tool_calls_total += 1
         is_write = name in WRITE_TOOLS
         resp: N8NToolResponse = await self.n8n.call_tool(
             tool=name,
@@ -128,6 +129,7 @@ class ToolExecutor:
             )
         if self.cache is not None and (is_write or name == "check_stock"):
             await self.cache.invalidate_prefix("dashboard:")
+            await self.cache.invalidate_prefix("audit:")
 
         if self.firebase is not None:
             await self.firebase.record_audit_event(

@@ -16,7 +16,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.config import Settings, get_settings
 from backend.app.schemas import SessionTokenResponse
-from backend.app.security import SlidingWindowRateLimiter, create_ws_token, verify_ws_token
+from backend.app.security import (
+    ByteRateLimiter,
+    SlidingWindowRateLimiter,
+    create_ws_token,
+    verify_ws_token,
+)
 from backend.app.services.cache import TTLReadCache
 from backend.app.services.firebase_rtdb import FirebaseRTDBClient
 from backend.app.services.gemini_live import GeminiLiveBridge
@@ -69,6 +74,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.firebase = firebase
         app.state.rate_limiter = limiter
         app.state.audit_log = deque(maxlen=50)
+        app.state.dashboard_lock = asyncio.Lock()
+        app.state.audit_lock = asyncio.Lock()
         try:
             yield
         finally:
@@ -118,36 +125,69 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cached is not None:
             return cached
 
-        fb_actions = await app.state.firebase.get_recent_actions(limit=15)
-        merged_actions: list[dict[str, Any]] = []
-        seen_keys: set[str] = set()
-        for entry in list(app.state.audit_log) + list(fb_actions):
-            idem_key = str(entry.get("idempotency_key") or "")
-            if idem_key and idem_key in seen_keys:
-                continue
-            if idem_key:
-                seen_keys.add(idem_key)
-            merged_actions.append(entry)
-        merged_actions.sort(key=lambda x: str(x.get("timestamp", "")), reverse=True)
-        recent_actions = merged_actions[:15]
+        async with app.state.dashboard_lock:
+            cached = await cache.get("dashboard:snapshot")
+            if cached is not None:
+                return cached
 
-        low_stock_items: list[dict[str, Any]] = []
-        seen_skus: set[str] = set()
-        for probe_item in ("cheeni", "dal", "chai patti", "atta", "chawal", "tel"):
-            res = await app.state.n8n.call_tool(
-                tool="check_stock",
-                raw_args={"item": probe_item},
-                session_id="dashboard-poll",
-            )
-            if res.status == "ok" and res.data and res.data.get("low_stock"):
-                sku = str(res.data.get("sku") or res.data.get("item") or "")
-                if sku not in seen_skus:
-                    seen_skus.add(sku)
-                    low_stock_items.append(res.data)
+            fb_actions = await app.state.firebase.get_recent_actions(limit=15)
+            merged_actions: list[dict[str, Any]] = []
+            seen_keys: set[str] = set()
+            for entry in list(app.state.audit_log) + list(fb_actions):
+                idem_key = str(entry.get("idempotency_key") or "")
+                if idem_key and idem_key in seen_keys:
+                    continue
+                if idem_key:
+                    seen_keys.add(idem_key)
+                merged_actions.append(entry)
+            merged_actions.sort(key=lambda x: str(x.get("timestamp", "")), reverse=True)
+            recent_actions = merged_actions[:15]
 
-        snapshot = {"low_stock": low_stock_items, "recent_actions": recent_actions}
-        await cache.set("dashboard:snapshot", snapshot)
-        return snapshot
+            low_stock_items: list[dict[str, Any]] = []
+            seen_skus: set[str] = set()
+            for probe_item in ("cheeni", "dal", "chai patti", "atta", "chawal", "tel"):
+                res = await app.state.n8n.call_tool(
+                    tool="check_stock",
+                    raw_args={"item": probe_item},
+                    session_id="dashboard-poll",
+                )
+                if res.status == "ok" and res.data and res.data.get("low_stock"):
+                    sku = str(res.data.get("sku") or res.data.get("item") or "")
+                    if sku not in seen_skus:
+                        seen_skus.add(sku)
+                        low_stock_items.append(res.data)
+
+            snapshot = {"low_stock": low_stock_items, "recent_actions": recent_actions}
+            await cache.set("dashboard:snapshot", snapshot)
+            return snapshot
+
+    @app.get("/api/audit")
+    async def audit_feed(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        cache: TTLReadCache = app.state.cache
+        cache_key = f"audit:recent:{limit}"
+        cached = await cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        async with app.state.audit_lock:
+            cached = await cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+            fb_actions = await app.state.firebase.get_recent_actions(limit=limit)
+            merged: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for entry in list(app.state.audit_log) + list(fb_actions):
+                idem_key = str(entry.get("idempotency_key") or "")
+                if idem_key and idem_key in seen:
+                    continue
+                if idem_key:
+                    seen.add(idem_key)
+                merged.append(entry)
+            merged.sort(key=lambda x: str(x.get("timestamp", "")), reverse=True)
+            result = {"items": merged[:limit]}
+            await cache.set(cache_key, result, ttl_seconds=min(5.0, cache.default_ttl or 5.0))
+            return result
 
     @app.websocket("/ws/voice")
     async def voice_ws(websocket: WebSocket, token: str = Query(default="")) -> None:
@@ -164,6 +204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         await websocket.accept()
         limiter: SlidingWindowRateLimiter = app.state.rate_limiter
+        audio_limiter = ByteRateLimiter(max_bytes_per_second=96_000)
         ws_send_lock = asyncio.Lock()
 
         async def emit_event(event: dict[str, Any]) -> None:
@@ -205,7 +246,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     break
 
                 if "bytes" in message and message["bytes"] is not None:
-                    await bridge.send_pcm_audio(message["bytes"])
+                    chunk = message["bytes"]
+                    if not audio_limiter.allow(len(chunk)):
+                        continue
+                    await bridge.send_pcm_audio(chunk)
                     continue
 
                 if "text" in message and message["text"] is not None:

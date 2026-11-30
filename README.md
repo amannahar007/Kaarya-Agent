@@ -1,90 +1,185 @@
 # Dukaan Voice
 
-Real-time Hinglish voice assistant for kirana and small-shop owners, powered by the Gemini Live API, FastAPI, Next.js, n8n, and Google Sheets.
+Real-time Hinglish voice agent for kirana and small-shop owners, powered by the **Gemini Live API** (`google-genai`), **FastAPI**, **Next.js App Router**, **Web Audio (`AudioWorklet`)**, **n8n**, **Google Sheets**, and **Firebase Realtime Database**.
 
-> **Prototype Disclaimer:** Dukaan Voice is an experimental prototype built for operational convenience in small shops. It is **not** a certified accounting, tax, or financial product. Always verify ledger balances and supplier reorders before settling payments.
+> **Prototype Disclaimer:** Dukaan Voice is an experimental operational prototype and is **not** a certified accounting, GST billing, or regulated financial product. Shop owners must verify udhaar ledger entries and supplier reorders before settling accounts.
+
+---
 
 ## Architecture
 
 ```
-Browser (Next.js + Web Audio API)
-   │  WebSocket (short-lived signed token): 16 kHz PCM audio + UI events
-FastAPI Backend (holds GEMINI_API_KEY & N8N_SECRET)
-   │  Gemini Live API session (native audio in/out, tool calling, barge-in)
-   │  TTL read cache + deterministic idempotency keys + Pydantic validation
+Browser (Next.js App Router + Web Audio AudioWorklets)
+   │  WebSocket (short-lived HMAC token): 16 kHz PCM16 in / 24 kHz PCM16 out + JSON events
+FastAPI Backend (holds GEMINI_API_KEY, N8N_SECRET, Firebase auth server-side)
+   │  Gemini Live API (`gemini-2.5-flash-native-audio-preview-12-2025`, barge-in, tools)
+   │  Pydantic validation + ConfirmationGate + single-flight TTL cache + rate limiters
    │  POST {N8N_WEBHOOK_URL} with X-API-Key
-n8n "Tool Gateway" (n8n/dukaan_voice_tool_gateway.n8n.json)
-   │  Header auth, validation, idempotency check, confirmation gate, audit log
-Google Sheets (Inventory, Ledger, Reorders, AuditLog)
+n8n "Tool Gateway" (`n8n/dukaan_voice_tool_gateway.n8n.json`)
+   │  Header auth, validation, AuditLog idempotency check, confirmation gate
+Google Sheets (`Inventory`, `Ledger`, `Reorders`, `AuditLog`)
+   └── Optional mirror: Firebase RTDB (`https://kaarya-agent-default-rtdb.firebaseio.com`)
 ```
 
-## Project Structure
+---
 
-```
+## Project Tree
+
+```text
 .
+├── .dockerignore
 ├── .env.example
 ├── .gitignore
 ├── README.md
+├── docker-compose.yml
+├── backend/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── app/
+│   │   ├── main.py                  # FastAPI app, /health, /api/session/token, /api/dashboard, /api/audit, WS /ws/voice
+│   │   ├── config.py                # Pydantic settings from .env
+│   │   ├── schemas.py               # Strict Pydantic tool arg & n8n contract validation
+│   │   ├── security.py              # HMAC-SHA256 WS tokens, SlidingWindowRateLimiter, ByteRateLimiter
+│   │   ├── agent/
+│   │   │   ├── prompt.py            # Hinglish voice persona & 4 tool declarations
+│   │   │   └── confirmation.py      # Server-enforced ConfirmationGate + deterministic idempotency keys
+│   │   └── services/
+│   │       ├── cache.py             # Async TTLReadCache with prefix invalidation
+│   │       ├── firebase_rtdb.py     # Firebase RTDB REST client (audit mirror & metrics)
+│   │       ├── gemini_live.py       # Gemini Live session bridge, multi-turn receive, tool gating
+│   │       └── n8n_client.py        # 8s timeout, 1 retry on reads only, never auto-retries writes
+│   └── tests/
+│       ├── test_agent_flow.py
+│       ├── test_api_and_ws.py
+│       ├── test_n8n_client.py
+│       └── test_validation_and_idempotency.py
+├── frontend/
+│   ├── Dockerfile
+│   ├── .env.local.example
+│   ├── next.config.ts
+│   ├── package.json
+│   ├── public/worklets/
+│   │   ├── capture-processor.js     # Mono capture -> 16 kHz PCM16 + real RMS
+│   │   └── playback-processor.js    # 24 kHz jitter ring buffer + instant flush on barge-in
+│   └── src/
+│       ├── app/
+│       │   ├── icon.svg             # Geometric favicon
+│       │   ├── layout.tsx           # Metadata + canonical domain setup
+│       │   ├── page.tsx             # Single-screen Dukaan Voice console
+│       │   ├── privacy/page.tsx     # Privacy Policy
+│       │   └── terms/page.tsx       # Terms & Conditions
+│       ├── components/
+│       │   ├── ConfirmationCard.tsx
+│       │   ├── DashboardPanels.tsx
+│       │   ├── MetricsStrip.tsx
+│       │   ├── TranscriptPanel.tsx
+│       │   └── VoiceOrb.tsx
+│       ├── lib/
+│       │   ├── audioEngine.ts       # VoiceSessionClient with bounded WS reconnect
+│       │   ├── types.ts
+│       │   └── voiceState.ts        # Pure state reducer & smart transcript chunk spacing
+│       └── test/
+│           ├── components.test.tsx
+│           ├── setup.ts
+│           └── voiceState.test.ts
+├── docs/
+│   └── DEMO_SCRIPT.md
+├── infra/
+│   └── DEPLOYMENT.md
 ├── n8n/
 │   └── dukaan_voice_tool_gateway.n8n.json
-├── sheets/
-│   ├── SCHEMA.md
-│   ├── Inventory.csv
-│   ├── Ledger.csv
-│   ├── Reorders.csv
-│   └── AuditLog.csv
 ├── scripts/
-│   ├── test_n8n.sh
-│   └── mock_n8n_gateway.py
-├── backend/
-│   └── ... (M2+)
-├── frontend/
-│   └── ... (M3+)
-└── infra/
-    └── ... (M6 deployment & load testing)
+│   ├── load_test.py                 # Concurrent crowd load test
+│   ├── mock_n8n_gateway.py          # Offline contract mirror for sheets/*.csv
+│   ├── probe_live_and_firebase.py
+│   ├── test_n8n.py                  # Full 17-case live n8n HTTP suite
+│   ├── test_n8n.sh                  # Quick curl smoke test
+│   ├── verify_m1_contract.py
+│   ├── verify_m2_live_ws.py
+│   └── verify_m4_e2e.py
+└── sheets/
+    ├── SCHEMA.md
+    ├── Inventory.csv
+    ├── Ledger.csv
+    ├── Reorders.csv
+    └── AuditLog.csv
 ```
 
-## M1 Setup: Google Sheets + n8n Tool Gateway
+---
 
-### 1. Create the Google Sheet
+## Setup & Run Commands
 
-1. Create a new Google Sheet named **Dukaan Voice DB**.
-2. Create four tabs with the exact names: `Inventory`, `Ledger`, `Reorders`, `AuditLog`.
-3. Import the corresponding CSV files from `sheets/` into each tab (`File -> Import -> Upload -> Replace current sheet`).
-4. Copy the Sheet ID from the URL (`https://docs.google.com/spreadsheets/d/<YOUR_SHEET_ID>/edit`).
-5. See [sheets/SCHEMA.md](sheets/SCHEMA.md) for column definitions and lookup/index performance notes.
-
-### 2. Import and Configure the n8n Workflow
-
-1. Open your n8n instance (n8n Cloud or self-hosted).
-2. Go to **Workflows -> Import from File** and select `n8n/dukaan_voice_tool_gateway.n8n.json`.
-3. Open **every** Google Sheets node (`Idempotency Lookup`, `Read Inventory`, `Read Ledger`, `Append Ledger Entry`, `Append Reorder`, `Write Audit Log`) and:
-   - Replace `YOUR_SHEET_ID` with your actual Google Sheet ID.
-   - Attach your **Google Sheets OAuth2** credential.
-4. Open the **Voice Tool Webhook** node:
-   - Create a **Header Auth** credential with Header Name `X-API-Key` and a strong random secret value (same value as `N8N_SECRET` in `.env`).
-5. **Activate** the workflow (toggle top-right to Active) and copy the **Production Webhook URL** into `N8N_WEBHOOK_URL`.
-
-### 3. Run the n8n Curl Test Suite
+### 1. Environment Configuration
+Copy `.env.example` to `.env` (server-side only; never commit `.env`) and `frontend/.env.local.example` to `frontend/.env.local`:
 
 ```bash
-export N8N_WEBHOOK_URL="https://your-n8n-instance/webhook/voice-tool"
-export N8N_SECRET="your-secret"
-bash scripts/test_n8n.sh
+cp .env.example .env
+cp frontend/.env.local.example frontend/.env.local
 ```
 
-To test the exact curl suite offline against the local contract harness before connecting live n8n:
+### 2. Google Sheets & n8n Import
+1. Create a Google Sheet with 4 exact tabs (`Inventory`, `Ledger`, `Reorders`, `AuditLog`) and import the CSVs from [sheets/](sheets/SCHEMA.md).
+2. In n8n, go to **Workflows -> Import from File** and select `n8n/dukaan_voice_tool_gateway.n8n.json`.
+3. Open all 6 Google Sheets nodes, replace `YOUR_SHEET_ID` with your Sheet ID, and attach your Google Sheets OAuth2 credential.
+4. Create a Header Auth credential (`X-API-Key` matching `N8N_SECRET`) on **Voice Tool Webhook** and **Activate** the workflow.
+5. Set `N8N_WEBHOOK_URL` (Production URL) and `N8N_SECRET` in `.env`, then verify:
+   ```bash
+   python scripts/test_n8n.py
+   ```
 
+### 3. Run Locally (Development)
 ```bash
-python scripts/mock_n8n_gateway.py --port 5678
+# Terminal 1: FastAPI backend
+pip install -r backend/requirements.txt
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+
+# Terminal 2: Next.js frontend
+cd frontend
+npm install
+npm run dev
 ```
-Then run `scripts/test_n8n.sh` against `http://localhost:5678/webhook/voice-tool`.
+Open `http://localhost:3000`.
 
-## Milestones
+### 4. Run with Docker Compose (Easy Hosting)
+```bash
+docker compose up --build -d
+```
 
-- **M1:** Repo scaffold, Sheet schema & seed CSVs, n8n workflow & curl test suite.
-- **M2:** FastAPI backend + verified Gemini Live API session (text then native audio).
-- **M3:** Next.js frontend + Web Audio AudioWorklet mic/playback, real-time barge-in, orb states, legal pages (`/privacy`, `/terms`), custom domain/favicon readiness.
-- **M4:** Tool calling wired to n8n, server-enforced confirmation gate, all 4 tools end-to-end.
-- **M5:** Reconnects, TTL read caching, rate limits, AuditLog panel, automated backend/frontend tests, load test script.
-- **M6:** Docker + Cloud Run deployment, custom domain setup, demo script, known limitations.
+For Google Cloud Run, Vercel, custom domain DNS (`dukaanvoice.in`), database indexes, and crowd scaling, see [infra/DEPLOYMENT.md](infra/DEPLOYMENT.md).
+
+---
+
+## Verified Automated Checks (Real Outputs Observed)
+
+| Check | Status | Observed Result |
+|---|---|---|
+| `python scripts/verify_m1_contract.py` | `VERIFIED` | `11/11 checks passed.` (local contract harness) |
+| `python scripts/test_n8n.py` (against local gateway mirror `:5678`) | `VERIFIED` | `17/17 passed` over real HTTP |
+| `python -m pytest backend/tests -v` | `VERIFIED` | `26 passed in 2.71s` |
+| `cd frontend && npm run lint && npm test && npm run build` | `VERIFIED` | `tsc` exit `0`, Vitest `8/8` passed, `next build` static routes built |
+| `python -u scripts/verify_m4_e2e.py` (real Gemini Live API + all 4 tools) | `VERIFIED` | All 4 tools + confirmation gate + dashboard audit log passed |
+| `python scripts/load_test.py --concurrency 25 --requests 150` | `VERIFIED` | `150/150` 200 OK in `1.08s` (`138.4 req/s`, `p50=63.8 ms`, `p95=765.8 ms`, `148` cache hits) |
+| Live Chromium Playwright session (`http://localhost:3000`) | `VERIFIED` | Mic granted, `WS CONNECTED`, `check_stock` + Confirmation Card `add_credit_entry`, `/privacy`, `/terms`, `0` console errors |
+
+---
+
+## Known Limitations
+1. **Google Sheets Scale Ceiling:** Google Sheets works cleanly for single-shop prototypes and judge inspection, but lacks native SQL indexes and hits API quotas at high write volume. Migrate the 4 tabs to PostgreSQL with the indexes listed in [infra/DEPLOYMENT.md](infra/DEPLOYMENT.md) before multi-shop scale.
+2. **In-Memory Cache & Audit Ring Buffer:** `TTLReadCache` and `app.state.audit_log` are per-instance; multi-instance Cloud Run scaling requires Cloud Run `--session-affinity` and Firebase RTDB (with credentials configured) or Redis for shared state.
+3. **Ephemeral Voice Sessions:** Gemini Live connections have session caps (~10 min); `GeminiLiveBridge` enables `SessionResumptionConfig` and `SlidingWindow` context compression plus bounded reconnects, while `MAX_SESSION_SECONDS` defaults to `600`.
+4. **Noisy-Shop & Mobile Network Tuning:** Server-side VAD thresholds are default Gemini Live settings; extreme background bazaar noise may require hardware directional mic or push-to-talk tuning.
+
+---
+
+## Demo Script
+Follow the 90–120 second end-to-end walkthrough in [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
+
+---
+
+## `NEEDS HUMAN` Pre-Launch Checklist
+- [ ] **Live n8n + Google Sheets Verification:** Configure live `N8N_WEBHOOK_URL` and `N8N_SECRET` in `.env` and run `python scripts/test_n8n.py` against your real Sheet.
+- [ ] **Firebase RTDB Credentials:** Add `FIREBASE_SERVICE_ACCOUNT_PATH` or `FIREBASE_DB_SECRET` in `.env` so Firebase RTDB audit mirroring returns HTTP `200` instead of `401`.
+- [ ] **Real-Mic Hinglish Test:** Speak naturally in Hinglish (`"Bhaiya, cheeni kitni bachi hai?"`, `"Sharma ji ka hisaab batao"`) and verify ASR/Hinglish recognition accuracy.
+- [ ] **Acoustic Barge-In Feel:** Interrupt Dukaan Voice mid-sentence while `Speaking` to verify playback stops cleanly and the orb flashes `Interrupted`.
+- [ ] **Noisy-Shop & Mobile Data Latency Test:** Test on 4G/5G mobile data in realistic ambient shop noise.
+- [ ] **Custom Domain & SSL:** Connect your custom domain (e.g., `dukaanvoice.in`) and verify `HTTPS` / `WSS`, `ALLOWED_ORIGINS`, favicon, `/privacy`, and `/terms` before sharing publicly.

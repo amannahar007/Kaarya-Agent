@@ -1,14 +1,21 @@
 "use client";
 
-import { Activity, AlertCircle, Package } from "lucide-react";
+import { Activity, AlertCircle, Package, RefreshCw } from "lucide-react";
 import type { LowStockItem, RecentActionItem } from "@/lib/types";
 
 interface DashboardPanelsProps {
   lowStock: LowStockItem[];
   recentActions: RecentActionItem[];
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }
 
-export function DashboardPanels({ lowStock, recentActions }: DashboardPanelsProps) {
+export function DashboardPanels({
+  lowStock,
+  recentActions,
+  onRefresh,
+  refreshing = false,
+}: DashboardPanelsProps) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {/* Low Stock Panel */}
@@ -67,9 +74,23 @@ export function DashboardPanels({ lowStock, recentActions }: DashboardPanelsProp
             <Activity className="h-4 w-4 text-amber-500" />
             <h2 className="text-sm font-medium text-[#F2F4F7]">Recent Actions (AuditLog)</h2>
           </div>
-          <span className="font-mono text-xs text-[#9CA3AF]">
-            {recentActions.length} logged
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs text-[#9CA3AF]">
+              {recentActions.length} logged
+            </span>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={refreshing}
+                aria-label="Refresh audit log"
+                className="inline-flex items-center gap-1 rounded-md border border-[#272B33] bg-[#131519] px-2 py-1 text-xs text-[#9CA3AF] hover:border-[#3A404B] hover:text-[#F2F4F7] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="mt-3 space-y-2">

@@ -184,4 +184,7 @@ async def test_agent_note_paraphrase_allowed_and_ui_confirm_writes_audit_sink():
     assert audit_sink[0]["tool"] == "create_reorder"
     assert await cache.get("dashboard:snapshot") is None
     assert any(e.get("type") == "confirm_cleared" for e in events)
+    # Confirmation pauses must NOT inflate tool_calls_total (2 executed == 2/2)
+    assert executor.metrics.tool_calls_total == 2
+    assert executor.metrics.tool_calls_succeeded == 2
     await http.aclose()

@@ -27,7 +27,8 @@ export const initialVoiceState: VoiceAppState = {
 export type VoiceAction =
   | { type: "CONNECT_START" }
   | { type: "SESSION_READY"; sessionId: string }
-  | { type: "DISCONNECTED" }
+  | { type: "RECONNECTING"; attempt: number }
+  | { type: "DISCONNECTED"; preserveError?: boolean }
   | { type: "SET_MUTED"; muted: boolean }
   | { type: "SET_LEVELS"; inputLevel?: number; outputLevel?: number }
   | { type: "SERVER_STATE"; state: VoiceOrbState; tool?: string }
@@ -51,6 +52,22 @@ export type VoiceAction =
   | { type: "DASHBOARD_LOADED"; lowStock: LowStockItem[]; recentActions: RecentActionItem[] }
   | { type: "ERROR"; message: string };
 
+export function joinTranscriptChunks(prev: string, next: string): string {
+  if (!prev) return next;
+  if (!next) return prev;
+  const endsWithSpace = /\s$/.test(prev);
+  const startsWithSpace = /^\s/.test(next);
+  if (endsWithSpace || startsWithSpace) {
+    return `${prev}${next}`;
+  }
+  const endsSentence = /[.!?,:]$/.test(prev);
+  const lowerToUpper = /[a-z]$/.test(prev) && /^[A-Z]/.test(next);
+  if ((endsSentence && /^[A-Za-z0-9\u0900-\u097F]/.test(next)) || lowerToUpper) {
+    return `${prev} ${next}`;
+  }
+  return `${prev}${next}`;
+}
+
 function upsertTranscript(
   list: TranscriptEntry[],
   speaker: "user" | "agent",
@@ -65,7 +82,7 @@ function upsertTranscript(
   if (last && last.speaker === speaker && !last.final) {
     const updated: TranscriptEntry = {
       ...last,
-      text: final ? cleaned : `${last.text}${cleaned}`,
+      text: final ? cleaned : joinTranscriptChunks(last.text, cleaned),
       final,
       timestamp: now,
     };
@@ -101,11 +118,19 @@ export function voiceReducer(state: VoiceAppState, action: VoiceAction): VoiceAp
         errorMessage: null,
       };
 
+    case "RECONNECTING":
+      return {
+        ...state,
+        connected: false,
+        orbState: "connecting",
+        errorMessage: `Reconnecting (attempt ${action.attempt})...`,
+      };
+
     case "DISCONNECTED":
       return {
         ...state,
         connected: false,
-        orbState: "idle",
+        orbState: action.preserveError && state.errorMessage ? "error" : "idle",
         activeTool: null,
         pendingConfirmation: null,
         inputLevel: 0,

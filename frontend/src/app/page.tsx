@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Store } from "lucide-react";
 import { VoiceSessionClient } from "@/lib/audioEngine";
@@ -18,35 +18,40 @@ const APP_DOMAIN = process.env.NEXT_PUBLIC_APP_DOMAIN || "dukaanvoice.in";
 
 export default function HomePage() {
   const [state, dispatch] = useReducer(voiceReducer, initialVoiceState);
+  const [refreshing, setRefreshing] = useState(false);
   const clientRef = useRef<VoiceSessionClient | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    async function loadDashboard() {
-      try {
-        const res = await fetch(`${API_URL}/api/dashboard`);
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          low_stock?: LowStockItem[];
-          recent_actions?: RecentActionItem[];
-        };
-        if (active) {
-          dispatch({
-            type: "DASHBOARD_LOADED",
-            lowStock: data.low_stock ?? [],
-            recentActions: data.recent_actions ?? [],
-          });
-        }
-      } catch {
-        // Backend offline; panels show empty state cleanly without faking numbers
-      }
+  const loadDashboard = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const res = await fetch(`${API_URL}/api/dashboard`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        low_stock?: LowStockItem[];
+        recent_actions?: RecentActionItem[];
+      };
+      dispatch({
+        type: "DASHBOARD_LOADED",
+        lowStock: data.low_stock ?? [],
+        recentActions: data.recent_actions ?? [],
+      });
+    } catch {
+      // Backend offline; panels show empty state cleanly without faking numbers
+    } finally {
+      setRefreshing(false);
     }
+  }, []);
+
+  useEffect(() => {
     void loadDashboard();
+    const timer = setInterval(() => {
+      void loadDashboard();
+    }, 15000);
     return () => {
-      active = false;
+      clearInterval(timer);
       clientRef.current?.stop();
     };
-  }, []);
+  }, [loadDashboard]);
 
   function handleToggleSession() {
     if (state.connected || state.orbState === "connecting") {
@@ -148,6 +153,8 @@ export default function HomePage() {
         <DashboardPanels
           lowStock={state.lowStock}
           recentActions={state.recentActions}
+          onRefresh={() => void loadDashboard()}
+          refreshing={refreshing}
         />
       </main>
 

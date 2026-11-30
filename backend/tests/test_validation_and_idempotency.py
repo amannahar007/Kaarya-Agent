@@ -7,7 +7,12 @@ from pydantic import ValidationError
 
 from backend.app.agent.confirmation import ConfirmationGate, is_explicit_yes, make_idempotency_key
 from backend.app.schemas import validate_tool_args
-from backend.app.security import SlidingWindowRateLimiter, create_ws_token, verify_ws_token
+from backend.app.security import (
+    ByteRateLimiter,
+    SlidingWindowRateLimiter,
+    create_ws_token,
+    verify_ws_token,
+)
 from backend.app.services.cache import TTLReadCache
 
 
@@ -116,3 +121,14 @@ async def test_ttl_read_cache_hit_expire_and_invalidate():
     removed = await cache.invalidate_prefix("get_customer_balance:")
     assert removed == 1
     assert await cache.get("get_customer_balance:sharma", now=121.0) is None
+
+
+def test_byte_rate_limiter_allows_normal_audio_and_blocks_flood():
+    limiter = ByteRateLimiter(max_bytes_per_second=64_000, window_seconds=1.0)
+    # Normal 16kHz PCM stream: 32,000 B/s
+    assert limiter.allow(32_000, now=10.0) is True
+    assert limiter.allow(32_000, now=10.5) is True
+    # Sudden flood exceeding 64,000 B/s inside the 1s window
+    assert limiter.allow(10_000, now=10.8) is False
+    # Recovers once window slides past 1.0s
+    assert limiter.allow(32_000, now=11.6) is True

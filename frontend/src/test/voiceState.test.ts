@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialVoiceState, voiceReducer } from "@/lib/voiceState";
+import { initialVoiceState, joinTranscriptChunks, voiceReducer } from "@/lib/voiceState";
 import type { PendingConfirmation } from "@/lib/types";
 
 describe("voiceReducer state machine", () => {
@@ -91,5 +91,29 @@ describe("voiceReducer state machine", () => {
     });
     expect(state.orbState).toBe("error");
     expect(state.errorMessage).toBe("Microphone permission denied");
+
+    const afterDisconnect = voiceReducer(state, {
+      type: "DISCONNECTED",
+      preserveError: true,
+    });
+    expect(afterDisconnect.orbState).toBe("error");
+    expect(afterDisconnect.errorMessage).toBe("Microphone permission denied");
+  });
+
+  it("handles reconnecting state and smart transcript chunk spacing", () => {
+    const reconnecting = voiceReducer(initialVoiceState, {
+      type: "RECONNECTING",
+      attempt: 2,
+    });
+    expect(reconnecting.orbState).toBe("connecting");
+    expect(reconnecting.errorMessage).toContain("Reconnecting (attempt 2)");
+
+    expect(joinTranscriptChunks("Ek second, check kar raha", "Cheeni 12 kg bachi hai.")).toBe(
+      "Ek second, check kar raha Cheeni 12 kg bachi hai."
+    );
+    expect(joinTranscriptChunks("ho gaya hai.", "Aur kuch?")).toBe(
+      "ho gaya hai. Aur kuch?"
+    );
+    expect(joinTranscriptChunks("Sha", "rma")).toBe("Sharma");
   });
 });
