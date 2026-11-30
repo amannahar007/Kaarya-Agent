@@ -1,0 +1,7 @@
+sku,item_name,aliases,qty,unit,reorder_level,supplier
+SKU001,Sugar,"cheeni,chini,sugar",12,kg,20,Agarwal Traders
+SKU002,Wheat Flour,"atta,aata,flour",60,kg,25,Agarwal Traders
+SKU003,Basmati Rice,"chawal,rice",40,kg,20,Gupta Wholesale
+SKU004,Toor Dal,"dal,arhar dal,toor",8,kg,15,Gupta Wholesale
+SKU005,Mustard Oil,"tel,sarson tel,oil",18,litre,10,Jaipur Oil Mills
+SKU006,Tea Powder,"chai patti,chai,tea",5,kg,6,Agarwal Traders

@@ -1,0 +1,77 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ConfirmationCard } from "@/components/ConfirmationCard";
+import { VoiceOrb } from "@/components/VoiceOrb";
+import type { PendingConfirmation } from "@/lib/types";
+
+describe("ConfirmationCard", () => {
+  it("renders nothing when no confirmation is pending", () => {
+    const { container } = render(
+      <ConfirmationCard pending={null} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("renders credit details and invokes confirm and cancel callbacks", () => {
+    const pending: PendingConfirmation = {
+      confirmation_id: "sess1-t3-deadbeef",
+      tool: "add_credit_entry",
+      args: {
+        customer: "Sharma ji",
+        amount: 450,
+        entry_type: "credit_given",
+        note: "atta, chini",
+      },
+      summary: "Sharma ji: Rs 450 udhaar (credit) [atta, chini]",
+      idempotency_key: "sess1-t3-deadbeef",
+      turn_id: 3,
+    };
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    render(
+      <ConfirmationCard pending={pending} onConfirm={onConfirm} onCancel={onCancel} />
+    );
+
+    expect(screen.getByText("Sharma ji")).toBeInTheDocument();
+    expect(screen.getByText("Rs 450.00")).toBeInTheDocument();
+    expect(screen.getByText("credit_given")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Write/i }));
+    expect(onConfirm).toHaveBeenCalledWith("sess1-t3-deadbeef");
+
+    fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
+    expect(onCancel).toHaveBeenCalledWith("sess1-t3-deadbeef");
+  });
+});
+
+describe("VoiceOrb", () => {
+  it("renders real state badges and triggers session and mute buttons without pill styling", () => {
+    const onToggleSession = vi.fn();
+    const onToggleMute = vi.fn();
+
+    render(
+      <VoiceOrb
+        state="interrupted"
+        connected={true}
+        muted={false}
+        activeTool={null}
+        inputLevel={0.1}
+        outputLevel={0}
+        onToggleSession={onToggleSession}
+        onToggleMute={onToggleMute}
+      />
+    );
+
+    expect(screen.getByTestId("orb-state-badge")).toHaveTextContent("Interrupted");
+    const stopBtn = screen.getByRole("button", { name: /Stop Session/i });
+    const muteBtn = screen.getByRole("button", { name: /Mute/i });
+    expect(stopBtn.className).not.toContain("rounded-full");
+    expect(muteBtn.className).not.toContain("rounded-full");
+
+    fireEvent.click(stopBtn);
+    expect(onToggleSession).toHaveBeenCalledTimes(1);
+    fireEvent.click(muteBtn);
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+  });
+});

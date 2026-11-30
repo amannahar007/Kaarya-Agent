@@ -1,0 +1,803 @@
+{
+  "name": "PS4 Dukaan Voice Agent - Tool Gateway",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-tool",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Voice Tool Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Voice Agent Secret"
+        }
+      },
+      "webhookId": "voice-tool-ps4"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $input.first().json;\nconst body = req.body || {};\nconst fail = (httpStatus, code, message) => [{ json: { ok: false, httpStatus, code, message } }];\nconst KNOWN = ['check_stock', 'get_customer_balance', 'add_credit_entry', 'create_reorder'];\nconst SENSITIVE = ['add_credit_entry', 'create_reorder'];\nconst tool = body.tool;\nconst a = body.args || {};\nconst str = (v, max = 80) => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= max;\n\nif (!KNOWN.includes(tool)) return fail(400, 'unknown_tool', 'Unknown tool: ' + tool);\n\nconst args = {};\nif (tool === 'check_stock' || tool === 'create_reorder') {\n  if (!str(a.item)) return fail(400, 'invalid_args', 'item is required (max 80 chars)');\n  args.item = a.item.trim();\n}\nif (tool === 'get_customer_balance' || tool === 'add_credit_entry') {\n  if (!str(a.customer)) return fail(400, 'invalid_args', 'customer is required (max 80 chars)');\n  args.customer = a.customer.trim();\n}\nif (tool === 'add_credit_entry') {\n  const amt = Number(a.amount);\n  if (!Number.isFinite(amt) || amt <= 0 || amt > 50000) return fail(400, 'invalid_args', 'amount must be between 0 and 50000');\n  if (!['credit_given', 'payment_received'].includes(a.entry_type)) return fail(400, 'invalid_args', 'entry_type must be credit_given or payment_received');\n  args.amount = Math.round(amt * 100) / 100;\n  args.entry_type = a.entry_type;\n  args.note = typeof a.note === 'string' ? a.note.slice(0, 200) : '';\n}\nif (tool === 'create_reorder') {\n  const q = Number(a.qty);\n  if (!Number.isInteger(q) || q < 1 || q > 1000) return fail(400, 'invalid_args', 'qty must be an integer 1-1000');\n  args.qty = q;\n}\n\nif (SENSITIVE.includes(tool)) {\n  if (!str(body.idempotency_key, 120)) return fail(400, 'missing_idempotency_key', 'idempotency_key is required for write tools');\n  if (body.confirmed !== true) return fail(409, 'confirmation_required', 'Read the details back to the user, get an explicit yes, then call again with confirmed=true');\n}\nconst idem = body.idempotency_key || ('read-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));\nreturn [{ json: { ok: true, tool, args, idem, session_id: body.session_id || 'unknown' } }];"
+      },
+      "name": "Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: false, status: 'error', error: { code: $json.code, message: $json.message } } }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}"
+        }
+      },
+      "name": "Respond Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        680,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "AuditLog"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "idempotency_key",
+              "lookupValue": "={{ $json.idem }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Idempotency Lookup",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        680,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $input.first().json;\nif (row && row.idempotency_key) {\n  let prev;\n  try { prev = JSON.parse(row.result); } catch (e) { prev = { success: true, status: 'ok', message: 'Already processed.' }; }\n  return [{ json: { duplicate: true, response: Object.assign({}, prev, { duplicate: true }) } }];\n}\nreturn [{ json: { duplicate: false } }];"
+      },
+      "name": "Check Duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.duplicate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response }}",
+        "options": {}
+      },
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r_check_stock",
+                    "leftValue": "={{ $('Validate').first().json.tool }}",
+                    "rightValue": "check_stock",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "check_stock"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r_get_customer_balance",
+                    "leftValue": "={{ $('Validate').first().json.tool }}",
+                    "rightValue": "get_customer_balance",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "get_customer_balance"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r_add_credit_entry",
+                    "leftValue": "={{ $('Validate').first().json.tool }}",
+                    "rightValue": "add_credit_entry",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "add_credit_entry"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "r_create_reorder",
+                    "leftValue": "={{ $('Validate').first().json.tool }}",
+                    "rightValue": "create_reorder",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_reorder"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Route Tool",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Inventory"
+        },
+        "options": {}
+      },
+      "name": "Read Inventory",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1580,
+        40
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Validate').first().json;\nconst q = v.args.item.toLowerCase();\nconst rows = $input.all().map(i => i.json).filter(r => r.item_name);\nconst namesOf = r => [r.item_name].concat(String(r.aliases || '').split(',')).map(s => s.trim().toLowerCase()).filter(Boolean);\nlet matches = rows.filter(r => namesOf(r).includes(q));\nif (matches.length === 0) matches = rows.filter(r => namesOf(r).some(n => n.includes(q) || q.includes(n)));\nconst shape = r => ({ sku: r.sku, item: r.item_name, qty: Number(r.qty), unit: r.unit, reorder_level: Number(r.reorder_level), low_stock: Number(r.qty) <= Number(r.reorder_level), supplier: r.supplier });\nif (matches.length === 0) return [{ json: { status: 'not_found', message: 'No inventory item matches \"' + v.args.item + '\". Do not guess; ask the user to rephrase.' } }];\nif (matches.length > 1) return [{ json: { status: 'ambiguous', message: 'Multiple items match. Ask the user which one.', data: { candidates: matches.map(m => m.item_name) } } }];\nconst it = shape(matches[0]);\nreturn [{ json: { status: 'ok', message: it.item + ': ' + it.qty + ' ' + it.unit + ' in stock' + (it.low_stock ? ' (low, at or below reorder level)' : '') + '.', data: it } }];"
+      },
+      "name": "Stock Logic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        },
+        "options": {}
+      },
+      "name": "Read Ledger",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1580,
+        200
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Validate').first().json;\nconst q = v.args.customer.toLowerCase();\nconst rows = $input.all().map(i => i.json).filter(r => r.customer);\nconst exact = rows.filter(r => String(r.customer).trim().toLowerCase() === q);\nconst hit = exact.length ? exact : rows.filter(r => String(r.customer).toLowerCase().includes(q));\nconst names = [...new Set(hit.map(r => String(r.customer).trim()))];\nif (names.length === 0) return [{ json: { status: 'not_found', message: 'No ledger records for \"' + v.args.customer + '\". Do not invent a balance.' } }];\nif (names.length > 1) return [{ json: { status: 'ambiguous', message: 'Multiple customers match. Ask which one.', data: { candidates: names } } }];\nlet bal = 0;\nhit.forEach(r => { const a = Number(r.amount) || 0; bal += r.type === 'credit_given' ? a : -a; });\nconst last = hit.slice(-3).map(r => ({ date: r.date, type: r.type, amount: Number(r.amount), note: r.note }));\nreturn [{ json: { status: 'ok', message: names[0] + ' owes Rs ' + bal.toFixed(2) + (bal < 0 ? ' (customer is in advance)' : '') + '.', data: { customer: names[0], balance: bal, last_entries: last } } }];"
+      },
+      "name": "Balance Logic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Ledger"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {
+            "entry_id": "={{ 'L-' + $('Validate').first().json.idem }}",
+            "date": "={{ $now.toISO() }}",
+            "customer": "={{ $('Validate').first().json.args.customer }}",
+            "type": "={{ $('Validate').first().json.args.entry_type }}",
+            "amount": "={{ $('Validate').first().json.args.amount }}",
+            "note": "={{ $('Validate').first().json.args.note }}",
+            "idempotency_key": "={{ $('Validate').first().json.idem }}"
+          }
+        },
+        "options": {}
+      },
+      "name": "Append Ledger Entry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1580,
+        360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Validate').first().json;\nconst row = $input.first().json;\nif (!row || row.idempotency_key !== v.idem) {\n  return [{ json: { status: 'error', message: 'Write could not be verified. Do NOT tell the user it succeeded.' } }];\n}\nconst verb = v.args.entry_type === 'credit_given' ? 'credit of' : 'payment of';\nreturn [{ json: { status: 'ok', message: 'Recorded ' + verb + ' Rs ' + v.args.amount + ' for ' + v.args.customer + '.', data: { entry_id: row.entry_id } } }];"
+      },
+      "name": "Verify Ledger Write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Reorders"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {
+            "request_id": "={{ 'R-' + $('Validate').first().json.idem }}",
+            "date": "={{ $now.toISO() }}",
+            "item": "={{ $('Validate').first().json.args.item }}",
+            "qty": "={{ $('Validate').first().json.args.qty }}",
+            "status": "pending_owner_send",
+            "idempotency_key": "={{ $('Validate').first().json.idem }}"
+          }
+        },
+        "options": {}
+      },
+      "name": "Append Reorder",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1580,
+        520
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Validate').first().json;\nconst row = $input.first().json;\nif (!row || row.idempotency_key !== v.idem) {\n  return [{ json: { status: 'error', message: 'Reorder could not be verified. Do NOT tell the user it succeeded.' } }];\n}\nreturn [{ json: { status: 'ok', message: 'Reorder request saved: ' + v.args.qty + ' x ' + v.args.item + ' (pending owner send).', data: { request_id: row.request_id } } }];"
+      },
+      "name": "Verify Reorder Write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nreturn [{ json: { response: { success: r.status === 'ok', status: r.status, message: r.message, data: r.data || null, duplicate: false } } }];"
+      },
+      "name": "Prepare Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2060,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "AuditLog"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "idempotency_key": "={{ $('Validate').first().json.idem }}",
+            "session_id": "={{ $('Validate').first().json.session_id }}",
+            "tool": "={{ $('Validate').first().json.tool }}",
+            "args": "={{ JSON.stringify($('Validate').first().json.args) }}",
+            "status": "={{ $json.response.status }}",
+            "result": "={{ JSON.stringify($json.response) }}"
+          }
+        },
+        "options": {}
+      },
+      "name": "Write Audit Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2280,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Prepare Response').first().json.response }}",
+        "options": {}
+      },
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "width": 520,
+        "height": 380,
+        "content": "## Setup\n1. Create a Google Sheet with tabs + headers:\n- **Inventory**: sku, item_name, aliases, qty, unit, reorder_level, supplier\n- **Ledger**: entry_id, date, customer, type, amount, note, idempotency_key\n- **Reorders**: request_id, date, item, qty, status, idempotency_key\n- **AuditLog**: timestamp, idempotency_key, session_id, tool, args, status, result\n2. Replace `YOUR_SHEET_ID` in every Google Sheets node (Ctrl+F not available; open each node).\n3. Attach Google Sheets OAuth2 credential to each Sheets node.\n4. Create a Header Auth credential (name `X-API-Key`, long random value) and attach to the Webhook.\n5. Activate the workflow and use the **Production** URL in your FastAPI backend.\n\nReads are idempotent. Writes require `confirmed: true` + `idempotency_key`."
+      },
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        540
+      ]
+    }
+  ],
+  "connections": {
+    "Voice Tool Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Lookup": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route Tool",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Tool": {
+      "main": [
+        [
+          {
+            "node": "Read Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Ledger Entry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Reorder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Inventory": {
+      "main": [
+        [
+          {
+            "node": "Stock Logic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Ledger": {
+      "main": [
+        [
+          {
+            "node": "Balance Logic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Ledger Entry": {
+      "main": [
+        [
+          {
+            "node": "Verify Ledger Write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Reorder": {
+      "main": [
+        [
+          {
+            "node": "Verify Reorder Write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stock Logic": {
+      "main": [
+        [
+          {
+            "node": "Prepare Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Balance Logic": {
+      "main": [
+        [
+          {
+            "node": "Prepare Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Ledger Write": {
+      "main": [
+        [
+          {
+            "node": "Prepare Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Reorder Write": {
+      "main": [
+        [
+          {
+            "node": "Prepare Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Response": {
+      "main": [
+        [
+          {
+            "node": "Write Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "tags": []
+}

@@ -1,0 +1,5 @@
+entry_id,date,customer,type,amount,note,idempotency_key
+L-seed-1,2026-11-20T10:00:00.000Z,Sharma ji,credit_given,800,atta chini,seed-1
+L-seed-2,2026-11-24T11:30:00.000Z,Sharma ji,payment_received,300,cash,seed-2
+L-seed-3,2026-11-22T09:15:00.000Z,Verma ji,credit_given,250,dal,seed-3
+L-seed-4,2026-11-25T17:40:00.000Z,Meena Devi,credit_given,120,chai patti,seed-4
